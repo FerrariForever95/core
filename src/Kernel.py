@@ -1,4 +1,4 @@
-# kernel.py -- Zeno OS kernel (Standalone Graphics-API Edition with Authentic Ubuntu Theme).
+# kernel.py -- Zeno OS kernel (Standalone Graphics-API Edition - Fast Native Studio Theme).
 import os, sys, gc, uio, time
 import zeno
 import Services as S
@@ -6,10 +6,11 @@ import Services as S
 # ---------------------------------------------------------------------------
 # GRAPHICS IMPORT & LCD BINDING FROM ZENO.UI
 # ---------------------------------------------------------------------------
-sys.path.append("/bin/Graphics")
+if "/bin/Graphics" not in sys.path:
+    sys.path.append("/bin/Graphics")
 from Graphics import Graphics as gfx
-UIIconButton = gfx.UIIconButton
 G = gfx
+UIIconButton = G.UIIconButton
 
 # Retrieve lcd from zeno.ui (initialized during boot sequence)
 lcd = getattr(zeno, "ui", None)
@@ -42,26 +43,44 @@ LOGO_PATH     = "/SYSTEM32/APPS/LOGO"
 POWER_BMP     = "/SYSTEM32/RESOURCES/power.png"   # Supports .png (transparent) or .bmp/.jpg
 
 TASKBAR_H     = 35
-TASKBAR_RGB   = (44, 0, 30)      # Authentic Ubuntu Dark Aubergine (RGB: 44, 0, 30)
+TASKBAR_RGB   = (44, 0, 30)      # Exact Ubuntu Dark Aubergine (RGB: 44, 0, 30)
 POWER_SIZE    = 31               # icon tile in the taskbar
 LOGO_SIZE     = 50               # app logo; tile adds 4px inset each side
 TILE          = LOGO_SIZE + 8
 PADDING       = 10
-TOUCH_MARGIN  = PADDING // 2        # extra touch area, kept < half the gap so tiles never overlap
+TOUCH_MARGIN  = PADDING // 2     # extra touch area, kept < half the gap so tiles never overlap
+
 
 # ---------------------------------------------------------------------------
-# AUTHENTIC UBUNTU MULTI-STOP GRADIENT THEME WALLPAPER
+# FAST NATIVE C STUDIO WALLPAPER (ZERO PYTHON PIXEL LOOPS)
 # ---------------------------------------------------------------------------
-# Exact Ubuntu Palette: Deep Aubergine -> Mid Violet-Aubergine -> Iconic Ubuntu Orange
-ubuntu_gradient_wallpaper = gfx.UIGradientWallpaper(
-    lcd, 
-    [
-        G.color565(44, 0, 30),    # Deep Dark Aubergine (Core Ubuntu Base)
-        G.color565(92, 39, 73),   # Mid Violet-Aubergine Tone
-        G.color565(233, 84, 32)   # Authentic Ubuntu Orange (#E95420)
-    ], 
-    angle=135                     # Smooth diagonal light sweep
-)
+def draw_wallpaper():
+    """Renders a smooth multi-stop Ubuntu Studio gradient in native C (<15 ms)."""
+    sw, sh = G.WIDTH, G.HEIGHT
+    top = TASKBAR_H
+    body_h = sh - top
+    if body_h <= 0:
+        return
+
+    # 3-band vertical native C gradient (Obsidian Aubergine -> Berry Plum -> Ubuntu Orange)
+    h1 = body_h // 2
+    h2 = body_h - h1
+
+    c_top = G.color565(34, 4, 24)       # Deep Obsidian Aubergine
+    c_mid = G.color565(126, 28, 54)     # Berry-Plum Midtone
+    c_bot = G.color565(224, 78, 26)     # Warm Ubuntu Orange
+
+    G.draw_gradient_rect(0, top, sw, h1, c_top, c_mid, vertical=True)
+    G.draw_gradient_rect(0, top + h1, sw, h2, c_mid, c_bot, vertical=True)
+
+    # Crisp studio accent lines & bottom anchor bar
+    G.draw_hline(0, top, sw, G.color565(233, 84, 32))
+    G.draw_line(0, top + int(body_h * 0.78), sw - 1, top + int(body_h * 0.28),
+                G.color565(250, 145, 75), width=2)
+    G.draw_line(0, top + int(body_h * 0.62), int(sw * 0.85), top + 2,
+                G.color565(155, 44, 82), width=1)
+    G.fill_rect(0, sh - 2, sw, 2, G.color565(24, 3, 18))
+
 
 # ---------------------------------------------------------------------------
 # GRAPHICS WIDGET & HELPERS
@@ -71,7 +90,8 @@ class AppIcon(UIIconButton):
     def contains(self, px, py, margin=2):
         return G.UIWidget.contains(self, px, py, TOUCH_MARGIN)
 
-header = None
+
+title_label = None
 btn_power = None
 dlg = None
 active_modal = None
@@ -80,9 +100,10 @@ _icons = []
 _app_names = None
 running = True
 
+
 def _unregister(w):
     try:
-        G._registered_widgets.remove(w)
+        w.destroy()
     except Exception:
         pass
 
@@ -94,13 +115,11 @@ def _safe_draw(w):
         log.error("draw failed ({}): {}".format(type(w).__name__, e), source="KERNEL")
 
 
-def draw_wallpaper():
-    """Renders the authentic multi-stop Ubuntu gradient wallpaper."""
-    try:
-        ubuntu_gradient_wallpaper.draw()
-    except Exception as e:
-        log.error("gradient wallpaper draw failed: {}".format(e), source="KERNEL")
-        G.clear(G.color565(44, 0, 30))
+def _draw_taskbar():
+    bar = G.color565(*TASKBAR_RGB)
+    G.fill_rect(0, 0, G.WIDTH, TASKBAR_H, bar)
+    _safe_draw(title_label)
+    _safe_draw(btn_power)
 
 
 def scan_apps():
@@ -109,7 +128,7 @@ def scan_apps():
         logo_files = set(os.listdir(LOGO_PATH))
     except Exception:
         return []
-    
+
     valid_apps = []
     for f in apps:
         if f.endswith(".py"):
@@ -120,8 +139,8 @@ def scan_apps():
 
 
 def get_logo_path(name):
-    """Checks for .png first (for transparency), falls back to .jpg and .bmp."""
-    for ext in (".png", ".jpg", ".jpeg", ".bmp"):
+    """Prefers fast raw .bmp first, falls back to .png / .jpg."""
+    for ext in (".bmp", ".png", ".jpg", ".jpeg"):
         p = LOGO_PATH + "/" + name + ext
         try:
             os.stat(p)
@@ -145,31 +164,32 @@ def build_icons(names):
             y += TILE + PADDING
         if y + TILE > sh:
             break
-        
-        # Styled app tile containers matching the Ubuntu theme palette
+
         _icons.append(AppIcon(
             lcd,
             x, y, TILE, TILE,
             image_path=get_logo_path(name),
             action=lambda n=name: launch_app(n),
-            color=G.color565(60, 20, 50), radius=8))
+            color=G.color565(52, 16, 44), radius=10))
         x += TILE + PADDING
     _app_names = names
 
 
-def redraw_home():
+def redraw_home(rescan=False):
     global active_modal
     active_modal = None
-    names = scan_apps()
-    if names != _app_names:
-        build_icons(names)
+    _draw_taskbar()
     draw_wallpaper()
-    _safe_draw(header)
-    _safe_draw(btn_power)
+    if rescan or _app_names is None:
+        names = scan_apps()
+        if names != _app_names:
+            build_icons(names)
     for b in _icons:
         _safe_draw(b)
-        
+
     home_widgets[:] = [btn_power] + _icons
+    gc.collect()
+
 
 # ---------------------------------------------------------------------------
 # APP SYSTEM & ERROR DIALOG HANDLING
@@ -180,53 +200,55 @@ class AppExit(Exception):
 
 def show_error_dialog(title, err_message):
     global active_modal
-    err_w = min(360, G.WIDTH - 40)
-    err_h = min(160, G.HEIGHT - 40)
+    if active_modal is not None:
+        _unregister(active_modal)
     active_modal = G.UIModal(
         lcd,
         title=title,
-        message=err_message[:120],  # truncated to fit modal nicely
-        w=err_w,
-        h=err_h,
+        message=str(err_message)[:180],
+        ok_text="Dismiss",
+        cancel_text="Home",
         on_ok=redraw_home,
-        on_cancel=redraw_home
+        on_cancel=redraw_home,
+        on_close=redraw_home,
+        w=320,
+        h=150
     )
-    active_modal.btn_ok.set_text("OK", redraw=False)
-    active_modal.btn_cancel.set_text("Close", redraw=False)
     active_modal.show()
 
 
 def launch_app(name):
     path = APP_PATH + "/" + name + ".py"
-    
+
     globals()["APP_EXIT"] = AppExit
-    
+
     print("[KERNEL] Launching app:", name)
     log.debug("launching app '{}'".format(name), source="KERNEL")
-    
+
     try:
         with open(path) as f:
             code = f.read()
-        
+
         exec(code, globals())
-        
+
     except AppExit:
         print("[KERNEL] App exited cleanly via APP_EXIT:", name)
         log.debug("app '{}' exited normally".format(name), source="KERNEL")
-        
+
     except Exception as e:
         buf = uio.StringIO()
         sys.print_exception(e, buf)
         err_output = buf.getvalue()
-        
+
         print("[APP ERROR CRASH]", name)
         print(err_output)
-        
+
         log.error("app '{}' crashed: {}".format(name, e), source="KERNEL")
         show_error_dialog("Error: " + name, str(e))
-        
+
     finally:
-        redraw_home()
+        redraw_home(rescan=False)
+
 
 # ---------------------------------------------------------------------------
 # POWER DIALOG
@@ -237,7 +259,6 @@ def _shutdown():
     try:
         G.window_close_animation(0.4)
         G.clear(G.BLACK)
-        G.pin.off()                   # backlight disable
     except Exception as e:
         log.error("shutdown display step failed: {}".format(e), source="KERNEL")
     running = False
@@ -248,34 +269,48 @@ def show_power():
     active_modal = dlg
     dlg.show()
 
+
 # ---------------------------------------------------------------------------
 # UI START
 # ---------------------------------------------------------------------------
 def start_ui():
-    global header, btn_power, dlg
-    
-    G.pin.on()
-    G.set_background(G.color565(44, 0, 30))
+    global title_label, btn_power, dlg
 
     bar = G.color565(*TASKBAR_RGB)
-    
-    # Upgraded: Using FONT_SANS16 for a smooth, high-end desktop title font instead of 8x8
-    header = G.UIHeader(lcd, "Zeno OS", TASKBAR_H, bg=bar, fg=G.WHITE, font=G.FONT_SANS16)
-    
+    title_font = getattr(lcd, "FONT_SANS16", G.FONT_8X8)
+    _, th = G.text_size("Zeno OS", title_font, 1)
+
+    title_label = G.UILabel(
+        lcd,
+        10, (TASKBAR_H - th) // 2,
+        text="Zeno OS",
+        color=G.WHITE,
+        bg=bar,
+        font=title_font
+    )
+
     power_x = G.WIDTH - POWER_SIZE - 4
     power_y = (TASKBAR_H - POWER_SIZE) // 2
-    
+
     btn_power = UIIconButton(
         lcd,
         power_x, power_y, POWER_SIZE, POWER_SIZE,
         image_path=POWER_BMP, action=show_power, color=bar, radius=6)
 
-    dlg = G.UIModal(lcd, "Power", "Shutdown?", on_ok=_shutdown, on_cancel=redraw_home)
-    dlg.btn_ok.set_text("Yes", redraw=False)
-    dlg.btn_cancel.set_text("No", redraw=False)
+    dlg = G.UIModal(
+        lcd,
+        title="Power",
+        message="Shutdown?",
+        ok_text="Yes",
+        cancel_text="No",
+        on_ok=_shutdown,
+        on_cancel=redraw_home,
+        on_close=redraw_home
+    )
     dlg.visible = False
 
-    redraw_home()
+    redraw_home(rescan=True)
+
 
 # ---------------------------------------------------------------------------
 # BRING-UP & STANDALONE EVENT LOOP
@@ -285,9 +320,9 @@ log.debug("kernel ready (standalone ui loop running)", source="KERNEL")
 
 while running:
     current_modal = active_modal if (active_modal and active_modal.visible) else None
-    
+
     G.poll([current_modal] if current_modal else home_widgets)
-        
+
     time.sleep_ms(15)
 
 log.debug("kernel exited cleanly to REPL", source="KERNEL")
