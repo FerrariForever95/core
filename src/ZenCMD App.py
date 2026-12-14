@@ -13,21 +13,25 @@ if "/bin/Graphics" not in sys.path:
     sys.path.append("/bin/Graphics")
 
 from Graphics import Graphics as gfx
-  # Switch to Portrait
+
 # Map required Graphics API attributes
-color565        = gfx.color565
-UIWindow        = gfx.UIWindow
-UIButton        = gfx.UIButton
-UIText          = gfx.UIText
-UISlider        = gfx.UISlider
-UIToggleSwitch  = gfx.UIToggleSwitch
-UIProgressBar   = gfx.UIProgressBar
-UIPanel         = gfx.UIPanel
-UIListView      = gfx.UIListView
-Keyboard        = gfx.Keyboard
+color565      = gfx.color565
+UIWindow      = gfx.UIWindow
+UIButton      = gfx.UIButton
+UIText        = gfx.UIText
+UISlider      = gfx.UISlider
+UIToggle      = gfx.UIToggle
+UIProgressBar = gfx.UIProgressBar
+UICard        = gfx.UICard
+UIList        = gfx.UIList
+Keyboard      = gfx.Keyboard
 
 # Use zeno.ui exclusively as the lcd object
-lcd = zeno.ui
+lcd = getattr(zeno, "ui", None)
+if lcd is None:
+    import lcd as lcd
+    zeno.ui = lcd
+
 gfx.bind_lcd(lcd)
 
 APP_NAME    = "ZenCMD"
@@ -48,16 +52,19 @@ kb = None
 _in_modal_input = False
 _modal_prompt_str = ""
 
+
 # =================================================
-# NON-TOUCH DUAL-COLOR TERMINAL LISTVIEW
+# NON-TOUCH DUAL-COLOR TERMINAL LIST
 # =================================================
-class TerminalListView(UIListView):
-    """Subclass of UIListView with touch disabled and Ubuntu-style
+class TerminalListView(UIList):
+    """Subclass of UIList with touch disabled and Ubuntu-style
     green system text / white user input rendering."""
 
     def __init__(self, lcd_obj, x, y, w, h, item_h=12, bg=UBUNTU_BG):
-        super().__init__(lcd_obj, x, y, w, h, items=[], item_h=item_h,
-                         bg=bg, fg=SYS_GREEN, text_x=4, highlight=False)
+        super().__init__(lcd_obj, x, y, w, h, items=[], item_h=item_h)
+        self.bg = bg
+        self.fg = SYS_GREEN
+        self.text_x = 4
         self.max_cols = max(1, (self.w - 8) // 8)
         self.max_lines = 150
 
@@ -77,7 +84,6 @@ class TerminalListView(UIListView):
             if full_len <= self.max_cols:
                 self.items.append(("cmd", p_str, u_str))
             else:
-                # First line gets prompt + start of user command
                 avail = max(1, self.max_cols - len(p_str))
                 self.items.append(("cmd", p_str, u_str[:avail]))
                 rem = u_str[avail:]
@@ -139,9 +145,7 @@ class TerminalListView(UIListView):
                 etype = entry[0]
                 if etype == "cmd":
                     p_str, u_str = entry[1], entry[2]
-                    # Draw green shell prompt
                     gfx.draw_text(self.x + self.text_x, ty, p_str, SYS_GREEN, self.bg, gfx.FONT_8X8, 1)
-                    # Draw white user command right after prompt
                     px_offset = self.x + self.text_x + len(p_str) * 8
                     if u_str:
                         gfx.draw_text(px_offset, ty, u_str, USER_WHITE, self.bg, gfx.FONT_8X8, 1)
@@ -157,7 +161,7 @@ class TerminalListView(UIListView):
 # MICROPYTHON-SAFE OUTPUT CAPTURE (GUI ROUTED)
 # =================================================
 _real_print = print
-_OUT = None          # None = GUI TerminalListView, otherwise an _OutputCapture (for pipes)
+_OUT = None          # None = GUI TerminalList, otherwise an _OutputCapture (for pipes)
 _gui_line_buf = ""
 
 
@@ -195,7 +199,6 @@ def draw_input_bar(cursor_on=True):
     max_chars = (bw - 8) // 8
     total_len = len(p_str) + len(u_str)
     if total_len > max_chars:
-        # Keep the right end of the typed command visible
         avail_u = max(1, max_chars - len(p_str))
         u_str = u_str[-avail_u:]
 
@@ -1025,92 +1028,92 @@ def _need_lines(args, idx, usage):
 
 
 BUILTIN_HELP = {
-    "pwd":         "pwd                    Print working directory",
-    "cd":          "cd <path>              Change directory (supports .. and .)",
-    "ls":          "ls [-l]                List directory contents",
-    "dir":         "dir                    Alias for ls",
-    "tree":        "tree [path]            Show directory tree",
-    "mkdir":       "mkdir <dir>            Create directory",
-    "rmdir":       "rmdir <dir>            Remove empty directory",
-    "rm":          "rm <path>              Remove file",
-    "cp":          "cp <src> <dst>         Copy file",
-    "mv":          "mv <src> <dst>         Move/rename file",
-    "touch":       "touch <file>           Create empty file",
-    "cat":         "cat <file>             Print file contents (or piped input)",
-    "head":        "head <file> [n]        Print first n lines",
-    "tail":        "tail <file> [n]        Print last n lines",
-    "search":      "search [-ivnc] <pat> [file]   Grep-like search",
-    "grep":        "grep [-ivnc] <pat> [file]     Same as search",
-    "wc":          "wc [-lwc] [file]       Count lines/words/chars",
-    "sort":        "sort [-rn] [file]      Sort lines",
-    "uniq":        "uniq [-c] [file]       Collapse repeated adjacent lines",
-    "echo":        "echo <text>            Print text",
-    "clear":       "clear                  Clear terminal (cls alias)",
-    "cls":         "cls                    Alias for clear",
-    "history":     "history                Show command history",
-    "which":       "which <cmd>            Find command location",
-    "whereis":     "whereis <name>         Locate binary on filesystem",
-    "find":        "find <path> <name>     Search for files",
-    "stat":        "stat <path>            File status information",
-    "file":        "file <path>            Describe file type",
-    "whoami":      "whoami                 Show current user",
-    "id":          "id                     Show user identity",
-    "hostname":    "hostname               Show device hostname",
-    "date":        "date                   Show current date",
-    "time":        "time                   Show current time",
-    "uptime":      "uptime                 Show system uptime",
-    "version":     "version                Show ZenCMD and OS version",
-    "df":          "df                     Disk free (filesystem usage)",
-    "du":          "du <path>              Disk usage of path",
-    "free":        "free                   Show free memory",
-    "memdebug":    "memdebug               Detailed memory debug",
-    "ps":          "ps                     Show running processes",
-    "kill":        "kill <pid>             Kill process by ID",
-    "jobs":        "jobs                   List background jobs",
-    "env":         "env                    Show environment variables",
-    "export":      "export KEY=VALUE       Set environment variable",
-    "alias":       "alias [name=cmd]       Define or list aliases",
-    "unalias":     "unalias <name>         Remove alias",
-    "mount":       "mount [src dst]        Mount filesystem (SUPER)",
-    "mountzfs":    "mountzfs               Mount ZFS volume (SUPER)",
-    "sync":        "sync                   Sync filesystem buffers",
-    "bootlog":     "bootlog                Show boot log (SUPER)",
-    "log":         "log                    Show ZenCMD log",
-    "service":     "service <name> <op>    Manage services (SUPER)",
-    "services":    "services               List all services",
-    "reload":      "reload                 Reload ZenCMD config (SUPER)",
-    "reloadmodule":"reloadmodule <mod>     Reload a module (SUPER)",
-    "shutdown":    "shutdown               Power off device (SUPER)",
-    "reboot":      "reboot                 Reboot device (SUPER)",
-    "factory":     "factory                Factory reset (SUPER)",
-    "super":       "super                  Elevate to Super Mode",
-    "unsuper":     "unsuper                Exit Super Mode",
-    "passwd":      "passwd                 Change your account password",
-    "chusername":  "chusername             Change your account username",
-    "userdebug":   "userdebug              Show current user debug",
-    "whoisroot":   "whoisroot              Check if current user is rooted",
-    "userlist":    "userlist               List all users",
-    "useradd":     "useradd <user> <pw> [--root]   Create a user (SUPER)",
-    "userdel":     "userdel <user>         Delete a user (SUPER)",
-    "userauth":    "userauth <user> <pw>   Check username/password",
-    "userhome":    "userhome <user>        Print user home directory",
-    "userswitch":  "userswitch <user>      Switch user context (SUPER)",
-    "debug":       "debug [on|off]         Show/set debug mode",
-    "perfmode":    "perfmode [mode]        Show/set performance mode",
-    "graphics":    "graphics [on|off]      Show/set graphics subsystem",
-    "wifi":        "wifi [on|off]          Show/set Wi-Fi state",
-    "ble":         "ble [on|off]           Show/set BLE state",
-    "bootverbose": "bootverbose [on|off]   Show/set verbose boot",
-    "powersave":   "powersave [on|off]     Show/set power saving",
-    "modules":     "modules                List available modules",
-    "enter":       "enter <module>         Enter module context",
-    "leave":       "leave                  Leave current module",
-    "sysrun":      "sysrun <file>          Run a .py file",
-    "pkgrun":      "pkgrun <pkg> [args]    Run an installed package",
-    "recover":     "recover                Rebuild core OS from pkgtable.json",
-    "help":        "help [cmd|module]      Show help",
-    "exit":        "exit / quit            Exit module or ZenCMD",
-    "quit":        "quit                   Alias for exit",
+    "pwd":          "pwd                    Print working directory",
+    "cd":           "cd <path>              Change directory (supports .. and .)",
+    "ls":           "ls [-l]                List directory contents",
+    "dir":          "dir                    Alias for ls",
+    "tree":         "tree [path]            Show directory tree",
+    "mkdir":        "mkdir <dir>            Create directory",
+    "rmdir":        "rmdir <dir>            Remove empty directory",
+    "rm":           "rm <path>              Remove file",
+    "cp":           "cp <src> <dst>         Copy file",
+    "mv":           "mv <src> <dst>         Move/rename file",
+    "touch":        "touch <file>           Create empty file",
+    "cat":          "cat <file>             Print file contents (or piped input)",
+    "head":         "head <file> [n]        Print first n lines",
+    "tail":         "tail <file> [n]        Print last n lines",
+    "search":       "search [-ivnc] <pat> [file]   Grep-like search",
+    "grep":         "grep [-ivnc] <pat> [file]     Same as search",
+    "wc":           "wc [-lwc] [file]       Count lines/words/chars",
+    "sort":         "sort [-rn] [file]      Sort lines",
+    "uniq":         "uniq [-c] [file]       Collapse repeated adjacent lines",
+    "echo":         "echo <text>            Print text",
+    "clear":        "clear                  Clear terminal (cls alias)",
+    "cls":          "cls                    Alias for clear",
+    "history":      "history                Show command history",
+    "which":        "which <cmd>            Find command location",
+    "whereis":      "whereis <name>         Locate binary on filesystem",
+    "find":         "find <path> <name>     Search for files",
+    "stat":         "stat <path>            File status information",
+    "file":         "file <path>            Describe file type",
+    "whoami":       "whoami                 Show current user",
+    "id":           "id                     Show user identity",
+    "hostname":     "hostname               Show device hostname",
+    "date":         "date                   Show current date",
+    "time":         "time                   Show current time",
+    "uptime":       "uptime                 Show system uptime",
+    "version":      "version                Show ZenCMD and OS version",
+    "df":           "df                     Disk free (filesystem usage)",
+    "du":           "du <path>              Disk usage of path",
+    "free":         "free                   Show free memory",
+    "memdebug":     "memdebug               Detailed memory debug",
+    "ps":           "ps                     Show running processes",
+    "kill":         "kill <pid>             Kill process by ID",
+    "jobs":         "jobs                   List background jobs",
+    "env":          "env                    Show environment variables",
+    "export":       "export KEY=VALUE       Set environment variable",
+    "alias":        "alias [name=cmd]       Define or list aliases",
+    "unalias":      "unalias <name>         Remove alias",
+    "mount":        "mount [src dst]        Mount filesystem (SUPER)",
+    "mountzfs":     "mountzfs               Mount ZFS volume (SUPER)",
+    "sync":         "sync                   Sync filesystem buffers",
+    "bootlog":      "bootlog                Show boot log (SUPER)",
+    "log":          "log                    Show ZenCMD log",
+    "service":      "service <name> <op>    Manage services (SUPER)",
+    "services":     "services               List all services",
+    "reload":       "reload                 Reload ZenCMD config (SUPER)",
+    "reloadmodule": "reloadmodule <mod>     Reload a module (SUPER)",
+    "shutdown":     "shutdown               Power off device (SUPER)",
+    "reboot":       "reboot                 Reboot device (SUPER)",
+    "factory":      "factory                Factory reset (SUPER)",
+    "super":        "super                  Elevate to Super Mode",
+    "unsuper":      "unsuper                Exit Super Mode",
+    "passwd":       "passwd                 Change your account password",
+    "chusername":   "chusername             Change your account username",
+    "userdebug":    "userdebug              Show current user debug",
+    "whoisroot":    "whoisroot              Check if current user is rooted",
+    "userlist":     "userlist               List all users",
+    "useradd":      "useradd <user> <pw> [--root]   Create a user (SUPER)",
+    "userdel":      "userdel <user>         Delete a user (SUPER)",
+    "userauth":     "userauth <user> <pw>   Check username/password",
+    "userhome":     "userhome <user>        Print user home directory",
+    "userswitch":   "userswitch <user>      Switch user context (SUPER)",
+    "debug":        "debug [on|off]         Show/set debug mode",
+    "perfmode":     "perfmode [mode]        Show/set performance mode",
+    "graphics":     "graphics [on|off]      Show/set graphics subsystem",
+    "wifi":         "wifi [on|off]          Show/set Wi-Fi state",
+    "ble":          "ble [on|off]           Show/set BLE state",
+    "bootverbose":  "bootverbose [on|off]   Show/set verbose boot",
+    "powersave":    "powersave [on|off]     Show/set power saving",
+    "modules":      "modules                List available modules",
+    "enter":        "enter <module>         Enter module context",
+    "leave":        "leave                  Leave current module",
+    "sysrun":       "sysrun <file>          Run a .py file",
+    "pkgrun":       "pkgrun <pkg> [args]    Run an installed package",
+    "recover":      "recover                Rebuild core OS from pkgtable.json",
+    "help":         "help [cmd|module]      Show help",
+    "exit":         "exit / quit            Exit module or ZenCMD",
+    "quit":         "quit                   Alias for exit",
 }
 
 
@@ -2350,9 +2353,17 @@ def on_exit():
     input = _real_input
     print = _real_print
     if "screen" in globals() and screen is not None:
-        gfx._unreg(
-            *(screen.widgets + ([screen.exit_btn] if screen.exit_btn else []))
-        )
+        for w in screen.widgets:
+            try:
+                w.destroy()
+            except Exception:
+                pass
+        if screen.exit_btn is not None:
+            try:
+                screen.exit_btn.destroy()
+            except Exception:
+                pass
+        screen.close(animate=False)
     if "APP_EXIT" in globals():
         raise APP_EXIT
     else:
@@ -2364,7 +2375,7 @@ def on_kb_submit(cmd_str):
     cmd_line = cmd_str.strip()
     p_str = _prompt() + " "
 
-    # 1. Echo the prompt (Green) and user input (White) into the non-touch UIListView
+    # 1. Echo the prompt (Green) and user input (White) into the non-touch UIList
     term_list.add_line(("cmd", p_str, cmd_line), kind="cmd", redraw=True)
 
     # 2. Clear the keyboard buffer and refresh input bar immediately
@@ -2399,7 +2410,7 @@ def main():
         exit_button=True
     )
 
-    # Non-touch UIListView for terminal history & outputs (y=32..152)
+    # Non-touch UIList for terminal history & outputs (y=32..152)
     term_list = TerminalListView(
         lcd,
         x=4,
@@ -2411,11 +2422,10 @@ def main():
     )
     screen.add(term_list)
 
-    # Start window & backlight
+    # Start window
     screen.start(animate=False)
-    gfx.pin.on()
 
-    # Load ZenCMD services & print startup banner in green into the UIListView
+    # Load ZenCMD services & print startup banner in green into the UIList
     _load_services()
     print(f"{ZENOS_NAME} -- ZenCMD {ZENCMD_VERSION}")
     print(f"Logged in as: {getattr(zeno, 'user', 'user')} | Type 'help'")
@@ -2423,7 +2433,7 @@ def main():
         print("[ZenCMD] Services unavailable -- run 'recover'")
 
     # Initialize & render bottom Keyboard (y=182..312, height=130)
-    kb = Keyboard(lcd, height=130, ok_action=on_kb_submit)
+    kb = Keyboard(height=130, ok_action=on_kb_submit, lcd=lcd)
     kb.render()
 
     # Draw live Ubuntu prompt input bar (y=154..176)
