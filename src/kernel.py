@@ -1,4 +1,5 @@
 # kernel.py -- Zeno OS kernel (Standalone Graphics-API Edition - Fast Native Studio Theme).
+# Only apps verified by the package manager are listed and launched.
 import os, sys, gc, uio, time
 import zeno
 import Services as S
@@ -8,7 +9,7 @@ import Services as S
 # ---------------------------------------------------------------------------
 if "/bin/Graphics" not in sys.path:
     sys.path.append("/bin/Graphics")
-from Graphics import Graphics as gfx
+import Graphics as gfx
 G = gfx
 UIIconButton = G.UIIconButton
 
@@ -29,17 +30,22 @@ zeno.boot_cap = None
 zeno.authorized = True
 
 # ---------------------------------------------------------------------------
-# LOGGER -- initialised at kernel load
+# LOGGER & PACKAGE MANAGER -- initialised at kernel load
 # ---------------------------------------------------------------------------
 log = S.Logger()
 log.debug("kernel loading (standalone)", source="KERNEL")
+
+try:
+    pm = S.PackageManager()
+except Exception as e:
+    pm = None  # fail closed: no app runs unverified
+    log.error("package manager unavailable: {}".format(e), source="KERNEL")
 
 # ---------------------------------------------------------------------------
 # CONFIG
 # ---------------------------------------------------------------------------
 ROTATION      = getattr(zeno, "rotation", 1)      # 0/2 portrait, 1/3 landscape
 APP_PATH      = "/SYSTEM32/APPS"
-LOGO_PATH     = "/SYSTEM32/APPS/LOGO"
 POWER_BMP     = "/SYSTEM32/RESOURCES/power.png"   # Supports .png (transparent) or .bmp/.jpg
 
 TASKBAR_H     = 35
@@ -73,12 +79,8 @@ def draw_wallpaper():
     G.draw_gradient_rect(0, top, sw, h1, c_top, c_mid, vertical=True)
     G.draw_gradient_rect(0, top + h1, sw, h2, c_mid, c_bot, vertical=True)
 
-    # Crisp studio accent lines & bottom anchor bar
+    # Crisp studio taskbar accent line & bottom anchor bar
     G.draw_hline(0, top, sw, G.color565(233, 84, 32))
-    G.draw_line(0, top + int(body_h * 0.78), sw - 1, top + int(body_h * 0.28),
-                G.color565(250, 145, 75), width=2)
-    G.draw_line(0, top + int(body_h * 0.62), int(sw * 0.85), top + 2,
-                G.color565(155, 44, 82), width=1)
     G.fill_rect(0, sh - 2, sw, 2, G.color565(24, 3, 18))
 
 
@@ -98,6 +100,9 @@ active_modal = None
 home_widgets = []
 _icons = []
 _app_names = None
+_apps = {}          # verified apps: name -> info from the package manager
+_blocked = {}       # rejected apps: name -> reason
+_reported = None
 running = True
 
 
@@ -123,31 +128,32 @@ def _draw_taskbar():
 
 
 def scan_apps():
-    try:
-        apps = os.listdir(APP_PATH)
-        logo_files = set(os.listdir(LOGO_PATH))
-    except Exception:
+    """Names of apps the package manager accepts; fills _apps and _blocked."""
+    _apps.clear()
+    _blocked.clear()
+    if pm is None:
+        _blocked["Apps"] = "package manager unavailable, run 'recover'"
         return []
-
-    valid_apps = []
-    for f in apps:
-        if f.endswith(".py"):
-            base = f[:-3]
-            if (base + ".bmp") in logo_files or (base + ".png") in logo_files or (base + ".jpg") in logo_files:
-                valid_apps.append(base)
-    return sorted(valid_apps)
+    try:
+        results = pm.verify_apps()
+    except Exception as e:
+        _blocked["Apps"] = "verification failed: {}".format(e)
+        return []
+    for name, (ok, reason, info) in results.items():
+        if ok:
+            _apps[name] = info
+        else:
+            _blocked[name] = reason
+            log.error("app '{}' blocked: {}".format(name, reason), source="KERNEL")
+    return sorted(_apps)
 
 
 def get_logo_path(name):
-    """Prefers fast raw .bmp first, falls back to .png / .jpg."""
-    for ext in (".bmp", ".png", ".jpg", ".jpeg"):
-        p = LOGO_PATH + "/" + name + ext
-        try:
-            os.stat(p)
-            return p
-        except Exception:
-            continue
-    return LOGO_PATH + "/" + name + ".bmp"
+    """Logo recorded for a verified app."""
+    info = _apps.get(name)
+    if info and info.get("logo"):
+        return info["logo"]
+    return "{}/{}/logo.bmp".format(APP_PATH, name)
 
 
 def build_icons(names):
@@ -200,7 +206,7 @@ class AppExit(Exception):
 
 def show_error_dialog(title, err_message):
     global active_modal
-    if active_modal is not None:
+    if active_modal is not None and active_modal is not dlg:
         _unregister(active_modal)
     active_modal = G.UIModal(
         lcd,
@@ -217,37 +223,69 @@ def show_error_dialog(title, err_message):
     active_modal.show()
 
 
+def report_blocked():
+    """Show rejected apps once, and again only when the list changes."""
+    global _reported
+    text = "; ".join("{}: {}".format(n, _blocked[n]) for n in sorted(_blocked))
+    if text and text != _reported:
+        show_error_dialog("Apps blocked: {}".format(len(_blocked)), text)
+    _reported = text
+
+
 def launch_app(name):
-    path = APP_PATH + "/" + name + ".py"
+    # Verify again: files may have changed since the icon was drawn.
+    ok, reason, info = False, "package manager unavailable", {}
+    if pm is not None:
+        ok, reason, info = pm.verify_app(name)
+    if not ok:
+        log.error("refused to launch '{}': {}".format(name, reason), source="KERNEL")
+        redraw_home(rescan=True)
+        show_error_dialog("Blocked: " + name, reason)
+        return
 
-    globals()["APP_EXIT"] = AppExit
-
+    path = info["path"]
     print("[KERNEL] Launching app:", name)
     log.debug("launching app '{}'".format(name), source="KERNEL")
+
+    # A copy, so an app cannot overwrite the kernel's own names.
+    env = dict(globals())
+    env.update({"__name__": "__main__", "__file__": path, "APP_EXIT": AppExit})
+    error = None
+    zeno.current_app = name  # lets Services.network_api() enforce this app's permissions
 
     try:
         with open(path) as f:
             code = f.read()
 
-        exec(code, globals())
+        exec(code, env)
 
-    except AppExit:
-        print("[KERNEL] App exited cleanly via APP_EXIT:", name)
+    except (AppExit, SystemExit):
+        print("[KERNEL] App exited cleanly:", name)
         log.debug("app '{}' exited normally".format(name), source="KERNEL")
 
     except Exception as e:
         buf = uio.StringIO()
         sys.print_exception(e, buf)
-        err_output = buf.getvalue()
 
         print("[APP ERROR CRASH]", name)
-        print(err_output)
+        print(buf.getvalue())
 
         log.error("app '{}' crashed: {}".format(name, e), source="KERNEL")
-        show_error_dialog("Error: " + name, str(e))
+        error = str(e)
 
     finally:
-        redraw_home(rescan=False)
+        zeno.current_app = None
+        env.clear()
+        shell = sys.modules.get("ZenShell")
+        if shell is not None:
+            shell.set_io(None, input)  # undo any app redirection
+        redraw_home(rescan=True)
+
+    # Shown after the redraw, otherwise the home screen paints over it.
+    if error is not None:
+        show_error_dialog("Error: " + name, error)
+    else:
+        report_blocked()
 
 
 # ---------------------------------------------------------------------------
@@ -310,6 +348,7 @@ def start_ui():
     dlg.visible = False
 
     redraw_home(rescan=True)
+    report_blocked()
 
 
 # ---------------------------------------------------------------------------
